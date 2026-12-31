@@ -13,6 +13,7 @@ const PARTNER = 'evergreen';
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 const NUMBER = /^\d+(\.\d+)?$/;
 const YES_NO = ['是', '否'];
+const PHOTO_CHECK_TIMEOUT_MS = 8_000;
 
 type Worker = ReturnType<typeof buildPartnerPayload>['worker'];
 type LoadedCandidate = Awaited<ReturnType<PartnerSyncService['loadCandidate']>>;
@@ -157,6 +158,7 @@ export class PartnerSyncService {
     const auto = autoInterviewAnswers(candidate);
     const answers = set ? cleanAnswers(body.answers, set, auto) : {};
     const finalAnswers = set ? mergeAnswers(set, auto, answers) : {};
+    const [headshotUrl, fullbodyUrl] = await Promise.all([this.sendablePhoto(worker.headshotUrl), this.sendablePhoto(worker.fullbodyUrl)]);
     const now = new Date().toISOString();
     // Không gửi raw: 長青 không đọc cũng không lưu (nhiều dữ liệu cá nhân, không có format cố định).
     // Ô trống = 長青 giữ nguyên giá trị cũ, kesa không xoá được trường bên họ.
@@ -167,8 +169,8 @@ export class PartnerSyncService {
       },
       worker: {
         ...applyExtras(worker, extras),
-        headshotUrl: this.sendablePhoto(worker.headshotUrl),
-        fullbodyUrl: this.sendablePhoto(worker.fullbodyUrl),
+        headshotUrl,
+        fullbodyUrl,
         ...(workerId ? { workerId } : {}),
         // Key theo questionId (長青 khuyên dùng): họ sửa câu chữ vẫn khớp; câu không có trong bộ câu hỏi bị bỏ qua.
         interview: finalAnswers,
@@ -239,8 +241,15 @@ export class PartnerSyncService {
     }
   }
 
-  private sendablePhoto(url: string) {
-    return this.uploads.isStoredUrl(url) && !this.sendR2Photos ? '' : url;
+  // Ảnh không tải được thì bỏ, vẫn đẩy phần còn lại: 長青 từ chối cả hồ sơ nếu một ảnh lỗi (ô trống = họ giữ ảnh cũ).
+  private async sendablePhoto(url: string) {
+    if (!url) return '';
+    if (this.uploads.isStoredUrl(url)) return this.sendR2Photos ? url : '';
+    if (await isDeadPhoto(url)) {
+      this.logger.warn(`Bỏ qua ảnh không tải được khi đẩy sang 長青: ${url}`);
+      return '';
+    }
+    return url;
   }
 
   // 長青 tải ảnh ngay trong lúc nhận hồ sơ, không đăng nhập kesa và không theo chuyển hướng → đưa link tạm thẳng tới R2.
@@ -334,6 +343,18 @@ export class PartnerSyncService {
   private post(payload: string) {
     const signature = createHmac('sha256', this.secret).update(payload, 'utf8').digest('hex');
     return postExec<{ workerId?: string; skipped?: string }>(this.url, { payload, signature });
+  }
+}
+
+// Chỉ kết luận ảnh hỏng khi máy chủ ảnh trả lời rõ ràng (tài khoản bị khoá, ảnh đã xoá, không phải ảnh).
+// Lỗi mạng / 429 / 5xx có thể chỉ là tạm thời → vẫn gửi link như bình thường.
+async function isDeadPhoto(url: string) {
+  try {
+    const res = await fetch(url, { method: 'HEAD', redirect: 'manual', signal: AbortSignal.timeout(PHOTO_CHECK_TIMEOUT_MS) });
+    if (res.status === 429 || res.status >= 500) return false;
+    return res.status !== 200 || !res.headers.get('content-type')?.startsWith('image/');
+  } catch {
+    return false;
   }
 }
 
