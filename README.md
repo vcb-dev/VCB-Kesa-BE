@@ -30,8 +30,8 @@ R2_BUCKET=
 R2_PUBLIC_URL=
 ```
 
-- If any of these is missing, new images are stored on Cloudinary instead.
-- Keep the `CLOUDINARY_*` variables: older images still live there.
+- All five are required. If any is missing, image uploads fail and the server logs which one.
+- Older images are still served from Cloudinary, so keep that account until they are migrated. The server no longer needs the `CLOUDINARY_*` variables.
 - `R2_PUBLIC_URL` is saved in the database as part of each image URL, so check that it opens in a browser before deploying.
 - The bucket needs a CORS rule allowing `GET` from the frontend origin, otherwise Word exports miss images.
 
