@@ -29,7 +29,20 @@ R2_BUCKET=
 ```
 
 - All four are required. If any is missing, image uploads fail and the server logs which one.
-- Keep the bucket private. Uploads, views and deletes all go through this server, so no public URL or CORS rule is needed. The token only needs Object Read & Write on this bucket.
+- Keep the bucket private; no public URL is needed. Browsers upload to and read from R2 directly, using short-lived links signed by this server. The token only needs Object Read & Write on this bucket.
+- The bucket **must** have this CORS rule. Without it uploads fail and Word exports miss images:
+
+```json
+[
+  {
+    "AllowedOrigins": ["http://localhost:3000", "https://kesa.app"],
+    "AllowedMethods": ["GET", "HEAD", "PUT"],
+    "AllowedHeaders": ["content-type", "cache-control"],
+    "MaxAgeSeconds": 86400
+  }
+]
+```
+
 - Images are saved in the database as `/api/images/...` and are only served to signed-in users.
 - Older images are still served from Cloudinary, so keep that account until they are migrated. The server no longer needs the `CLOUDINARY_*` variables.
 
