@@ -123,7 +123,7 @@ const REAPPLY_STRIP_SNAPSHOT_KEYS = ['candidateCode', 'interviewResult', 'broker
 
 // Candidate writes embed base64 images (payload up to ~25MB), so the candidate
 // create/update + form-snapshot upsert can exceed Prisma's default 5s interactive
-// transaction limit. Ảnh đã được đẩy lên Cloudinary TRƯỚC khi mở transaction
+// transaction limit. Ảnh đã được đẩy lên kho ảnh TRƯỚC khi mở transaction
 // (sanitizeWriteImages), nên trong transaction chỉ còn 2 câu ghi — 15s là rộng rãi.
 // Không nới thêm: transaction giữ connection suốt thời gian đó, mà pool chỉ vài chỗ,
 // nên timeout dài biến một hồ sơ lỗi thành nghẽn cả app ("Timed out fetching a new
@@ -968,9 +968,9 @@ export class CandidatesService {
     return { raw, parsed: normalized.data, formType: normalized.formType };
   }
 
-  // Chặn ảnh base64 lọt vào DB: đẩy lên Cloudinary rồi thay bằng URL, cho CẢ cột candidate
+  // Chặn ảnh base64 lọt vào DB: đẩy lên kho ảnh (R2) rồi thay bằng URL, cho CẢ cột candidate
   // (avatarUrl/lineImageUrl/…) lẫn snapshot JSON. Cache chung để ảnh xuất hiện ở cả hai chỉ upload 1 lần.
-  // Upload lỗi thì giữ nguyên base64 (không làm hỏng thao tác lưu hồ sơ khi Cloudinary gặp sự cố).
+  // Upload lỗi thì giữ nguyên base64 (không làm hỏng thao tác lưu hồ sơ khi kho ảnh gặp sự cố).
   private async sanitizeWriteImages<S extends { parsed: Prisma.InputJsonValue } | null>(
     data: Record<string, unknown> | null,
     snapshot: S,

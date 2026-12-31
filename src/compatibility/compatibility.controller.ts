@@ -280,6 +280,14 @@ export class CompatibilityController {
     return (await this.ai.getDeepSeekBalance()).data;
   }
 
+  // Trình duyệt xin link tạm ở đây rồi PUT ảnh thẳng lên R2.
+  @Post('upload-image/presign')
+  @UseGuards(AuthGuard)
+  async presignImage(@Body() body: Record<string, unknown>) {
+    return this.uploads.createUploadUrl(body);
+  }
+
+  // Tải ảnh qua server: chỉ còn cho bản frontend cũ, bỏ được sau khi frontend mới đã deploy.
   @Post('upload-image')
   @UseGuards(AuthGuard)
   @UseInterceptors(FileInterceptor('file'))
