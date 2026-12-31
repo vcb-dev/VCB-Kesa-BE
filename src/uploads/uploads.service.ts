@@ -145,6 +145,16 @@ export class UploadsService {
     );
   }
 
+  /** Ảnh đã lưu có nằm trên R2 không (URL dạng /api/images/...). */
+  isStoredUrl(url: string) {
+    return url.startsWith(VIEW_PATH);
+  }
+
+  /** Link tạm cho hệ thống ngoài tải ảnh thẳng từ R2: không cần đăng nhập, không chuyển hướng. `url` là URL đã lưu. */
+  createExternalUrl(url: string) {
+    return this.createViewUrl(url.slice(VIEW_PATH.length), true);
+  }
+
   /** Xoá một ảnh theo URL đã lưu. Trả về việc có thực sự xoá gì không. */
   async removeByUrl(url?: string | null) {
     if (!url) throw new BadRequestException('No url provided');
