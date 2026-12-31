@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { Readable } from 'node:stream';
 import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import {
   BadGatewayException,
   BadRequestException,
@@ -27,13 +27,20 @@ const SEGMENT_RE = /^[A-Za-z0-9_-]{1,64}$/;
 // Phần sau tiền tố: {type}/{candidateId}/{mã ngẫu nhiên}.jpg
 const IMAGE_PATH_RE = /^[A-Za-z0-9_-]{1,64}\/[A-Za-z0-9_-]{1,64}\/[A-Za-z0-9_-]{1,64}\.jpg$/;
 
+// Link tạm chỉ sống vài phút: ai có link đều dùng được mà không cần đăng nhập.
+const UPLOAD_URL_TTL_SECONDS = 300;
+const VIEW_URL_TTL_SECONDS = 900;
+// Trình duyệt nhớ link xem ảnh trong lúc này để khỏi tải lại; phải ngắn hơn hạn của link.
+export const VIEW_REDIRECT_CACHE_SECONDS = 600;
+const OBJECT_CACHE_CONTROL = 'private, max-age=31536000, immutable';
+
 const R2_ENV_KEYS = ['R2_ACCOUNT_ID', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'R2_BUCKET'] as const;
 
 type R2Storage = { client: S3Client; bucket: string };
 
 /**
- * Lưu ảnh lên Cloudflare R2. Bucket để riêng tư: tải lên, xem và xoá đều đi qua server,
- * nên không cần địa chỉ công khai hay CORS.
+ * Lưu ảnh lên Cloudflare R2. Bucket để riêng tư, không cần địa chỉ công khai: trình duyệt tải lên và xem ảnh
+ * thẳng với R2 bằng link tạm do server ký, nên bucket phải bật CORS cho tên miền web (xem README).
  */
 @Injectable()
 export class UploadsService {
@@ -69,16 +76,11 @@ export class UploadsService {
 
   async uploadBuffer(buffer: Buffer, opts: { type?: string; candidateId?: string } = {}) {
     const r2 = this.requireR2();
-    const type = opts.type || 'avatar';
-    const candidateId = opts.candidateId || 'temp';
-    if (!SEGMENT_RE.test(type)) throw new BadRequestException('Invalid type');
-    if (!SEGMENT_RE.test(candidateId)) throw new BadRequestException('Invalid candidateId');
-
     // R2 lưu nguyên mọi thứ nhận được, nên file không đọc được thành ảnh phải chặn ở đây.
     const image = await compressImage(buffer);
     if (!image) throw new BadRequestException('Khong doc duoc file anh');
 
-    const path = `${type}/${candidateId}/${randomUUID()}.${image.ext}`;
+    const path = this.newPath(opts.type, opts.candidateId, image.ext);
     try {
       await r2.client.send(
         new PutObjectCommand({
@@ -86,6 +88,7 @@ export class UploadsService {
           Key: KEY_PREFIX + path,
           Body: image.buffer,
           ContentType: image.contentType,
+          CacheControl: OBJECT_CACHE_CONTROL,
         }),
       );
     } catch (err) {
@@ -95,18 +98,51 @@ export class UploadsService {
     return VIEW_PATH + path;
   }
 
-  /** Mở một ảnh để trả về cho trình duyệt. `path` là phần sau /api/images/. */
-  async openImage(path: string) {
+  /**
+   * Cấp link tạm để trình duyệt PUT ảnh thẳng lên R2. Key, loại file và dung lượng đều nằm trong chữ ký,
+   * nên người giữ link không đổi được chỗ lưu hay gửi file lớn hơn đã khai.
+   * Trình duyệt phải tự nén ảnh thành JPEG trước, vì server không thấy file.
+   */
+  async createUploadUrl(body: { type?: unknown; candidateId?: unknown; size?: unknown }) {
+    const r2 = this.requireR2();
+    const size = body?.size;
+    if (typeof size !== 'number' || !Number.isInteger(size) || size <= 0) throw new BadRequestException('Invalid size');
+    if (size > MAX_IMAGE_BYTES) throw new BadRequestException('File too large');
+
+    const path = this.newPath(body?.type, body?.candidateId, 'jpg');
+    const headers = { 'Content-Type': 'image/jpeg', 'Cache-Control': OBJECT_CACHE_CONTROL };
+    const uploadUrl = await getSignedUrl(
+      r2.client,
+      new PutObjectCommand({
+        Bucket: r2.bucket,
+        Key: KEY_PREFIX + path,
+        ContentType: headers['Content-Type'],
+        CacheControl: headers['Cache-Control'],
+        ContentLength: size,
+      }),
+      // Mặc định SDK bỏ hai header content-type và cache-control khỏi chữ ký.
+      { expiresIn: UPLOAD_URL_TTL_SECONDS, signableHeaders: new Set(['host', 'content-length', 'content-type', 'cache-control']) },
+    );
+    return { uploadUrl, headers, url: VIEW_PATH + path };
+  }
+
+  /**
+   * Link tạm để trình duyệt tải ảnh thẳng từ R2. `path` là phần sau /api/images/.
+   * `forFetch`: ảnh được đọc bằng fetch() (xuất Word) thay vì thẻ <img>. Hai loại phải có link khác nhau và bản
+   * fetch không được lưu đệm: Chrome dùng lại bản đệm của <img>, vốn không có header CORS, thì fetch sẽ bị chặn.
+   */
+  async createViewUrl(path: string, forFetch: boolean) {
     if (!IMAGE_PATH_RE.test(path)) throw new NotFoundException('Not found');
     const r2 = this.requireR2();
-    try {
-      const res = await r2.client.send(new GetObjectCommand({ Bucket: r2.bucket, Key: KEY_PREFIX + path }));
-      return { body: res.Body as Readable, contentLength: res.ContentLength };
-    } catch (err) {
-      if ((err as Error).name === 'NoSuchKey') throw new NotFoundException('Not found');
-      this.logger.error(`Đọc ảnh R2 lỗi: ${(err as Error).message}`);
-      throw new BadGatewayException('Khong doc duoc anh');
-    }
+    return getSignedUrl(
+      r2.client,
+      new GetObjectCommand({
+        Bucket: r2.bucket,
+        Key: KEY_PREFIX + path,
+        ResponseCacheControl: forFetch ? 'no-store' : OBJECT_CACHE_CONTROL,
+      }),
+      { expiresIn: VIEW_URL_TTL_SECONDS },
+    );
   }
 
   /** Xoá một ảnh theo URL đã lưu. Trả về việc có thực sự xoá gì không. */
@@ -125,6 +161,14 @@ export class UploadsService {
     }
   }
 
+  private newPath(type: unknown, candidateId: unknown, ext: string) {
+    const segments = [type || 'avatar', candidateId || 'temp'];
+    if (!segments.every((s) => typeof s === 'string' && SEGMENT_RE.test(s))) {
+      throw new BadRequestException('Invalid type or candidateId');
+    }
+    return `${segments.join('/')}/${randomUUID()}.${ext}`;
+  }
+
   private requireR2() {
     if (!this.r2) throw new InternalServerErrorException('Server not configured for uploads');
     return this.r2;
@@ -140,6 +184,8 @@ export class UploadsService {
     return {
       client: new S3Client({
         region: 'auto',
+        // Để mặc định thì SDK gắn checksum của body rỗng vào link tạm, trình duyệt PUT sẽ bị từ chối.
+        requestChecksumCalculation: 'WHEN_REQUIRED',
         endpoint: `https://${env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com`,
         credentials: { accessKeyId: env.R2_ACCESS_KEY_ID, secretAccessKey: env.R2_SECRET_ACCESS_KEY },
       }),

@@ -1,9 +1,9 @@
-import { pipeline } from 'node:stream/promises';
 import {
   Body,
   Controller,
   Delete,
   Get,
+  Headers,
   Param,
   Patch,
   Post,
@@ -32,7 +32,7 @@ import { ExportsService } from '../exports/exports.service';
 import { FormsService } from '../forms/forms.service';
 import { RegistrationsService } from '../registrations/registrations.service';
 import { TeamCodesService } from '../team-codes/team-codes.service';
-import { UploadsService } from '../uploads/uploads.service';
+import { UploadsService, VIEW_REDIRECT_CACHE_SECONDS } from '../uploads/uploads.service';
 import { UsersService } from '../users/users.service';
 
 @Controller('api')
@@ -281,6 +281,7 @@ export class CompatibilityController {
     return (await this.ai.getDeepSeekBalance()).data;
   }
 
+  // Tải ảnh qua server: giữ cho bản frontend cũ, phòng khi phải quay lại bản trước.
   @Post('upload-image')
   @UseGuards(AuthGuard)
   @UseInterceptors(FileInterceptor('file'))
@@ -288,28 +289,31 @@ export class CompatibilityController {
     return this.uploads.uploadImage(file, body);
   }
 
-  // Xem ảnh trong bucket riêng tư. Ảnh ứng viên là dữ liệu cá nhân nên phải đăng nhập; thẻ <img> tự gửi cookie
-  // vì web và API chung tên miền.
+  // Trình duyệt xin link tạm ở đây rồi PUT ảnh thẳng lên R2.
+  @Post('upload-image/presign')
+  @UseGuards(AuthGuard)
+  async presignImage(@Body() body: Record<string, unknown>) {
+    return this.uploads.createUploadUrl(body);
+  }
+
+  // Xem ảnh trong bucket riêng tư: kiểm tra đăng nhập rồi chuyển hướng sang link tạm, file đi thẳng từ R2.
+  // Thẻ <img> tự gửi cookie vì web và API chung tên miền.
   @Get('images/:type/:candidateId/:file')
   @UseGuards(AuthGuard)
   async viewImage(
     @Param('type') type: string,
     @Param('candidateId') candidateId: string,
     @Param('file') file: string,
+    @Headers('sec-fetch-mode') fetchMode: string | undefined,
     @Res() response: Response,
   ) {
-    const image = await this.uploads.openImage(`${type}/${candidateId}/${file}`);
-    response.setHeader('Content-Type', 'image/jpeg');
-    if (image.contentLength) response.setHeader('Content-Length', image.contentLength);
-    response.setHeader('X-Content-Type-Options', 'nosniff');
-    // Mỗi ảnh một tên riêng nên trình duyệt giữ mãi được; private để CDN không giữ bản dùng chung.
-    response.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
-    try {
-      await pipeline(image.body, response);
-    } catch {
-      // Người xem đóng trang giữa chừng hoặc R2 ngắt: header đã gửi, chỉ còn cách cắt kết nối.
-      response.destroy();
-    }
+    // Chỉ thẻ <img> gửi no-cors. Trình duyệt cũ không gửi header này thì coi như fetch: chậm hơn nhưng luôn đúng.
+    const forFetch = fetchMode !== 'no-cors';
+    const url = await this.uploads.createViewUrl(`${type}/${candidateId}/${file}`, forFetch);
+    response.setHeader('Cache-Control', forFetch ? 'no-store' : `private, max-age=${VIEW_REDIRECT_CACHE_SECONDS}`);
+    response.setHeader('Vary', 'Sec-Fetch-Mode');
+    response.setHeader('Referrer-Policy', 'no-referrer');
+    response.redirect(302, url);
   }
 
   @Post('delete-image')
