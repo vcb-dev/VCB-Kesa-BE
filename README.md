@@ -22,30 +22,16 @@ All browser requests that need auth must include credentials.
 ## Image storage (Cloudflare R2)
 
 ```env
-R2_ENDPOINT=https://<account-id>.r2.cloudflarestorage.com
+R2_ACCOUNT_ID=
 R2_ACCESS_KEY_ID=
 R2_SECRET_ACCESS_KEY=
 R2_BUCKET=
-# Public address of the bucket (custom domain or https://pub-<id>.r2.dev), not R2_ENDPOINT
-R2_PUBLIC_URL=
 ```
 
-- All five are required. If any is missing, image uploads fail and the server logs which one.
+- All four are required. If any is missing, image uploads fail and the server logs which one.
+- Keep the bucket private. Uploads, views and deletes all go through this server, so no public URL or CORS rule is needed. The token only needs Object Read & Write on this bucket.
+- Images are saved in the database as `/api/images/...` and are only served to signed-in users.
 - Older images are still served from Cloudinary, so keep that account until they are migrated. The server no longer needs the `CLOUDINARY_*` variables.
-- `R2_PUBLIC_URL` is saved in the database as part of each image URL, so check that it opens in a browser before deploying.
-- Browsers upload straight to R2 with a short-lived signed URL from `POST /api/upload-image/presign`.
-- The bucket needs this CORS rule, otherwise uploads fail and Word exports miss images:
-
-```json
-[
-  {
-    "AllowedOrigins": ["http://localhost:3000", "https://<frontend-domain>"],
-    "AllowedMethods": ["GET", "HEAD", "PUT"],
-    "AllowedHeaders": ["content-type", "cache-control"],
-    "MaxAgeSeconds": 86400
-  }
-]
-```
 
 ## Build
 
