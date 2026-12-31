@@ -1,4 +1,4 @@
-name: Backup DB + Storage to Google Drive
+name: Backup DB + ảnh R2 to Google Drive
 
 on:
   schedule:
@@ -6,15 +6,13 @@ on:
     - cron: '0 19 * * *'
   workflow_dispatch: # cho phép bấm chạy tay từ tab Actions
 
-# Không cần quyền ghi vào repo — job chỉ đọc DB/Storage và đẩy lên Google Drive
+# Không cần quyền ghi vào repo — job chỉ đọc DB / R2 và đẩy lên Google Drive
 permissions:
   contents: read
 
 env:
-  # --- Non-secret: cấu hình Supabase Storage (S3-compatible) ---
-  SB_BUCKET: imageKesa
-  SB_ENDPOINT: https://wjydrqpcyssqffvxewvw.storage.supabase.co/storage/v1/s3
-  SB_REGION: ap-southeast-2
+  # DB dùng chung với hệ thống khác: chỉ sao lưu schema của kesa.
+  DB_SCHEMA: kesa
   # Số ngày giữ bản dump DB trên Drive; cũ hơn sẽ bị xoá
   RETENTION_DAYS: 30
 
@@ -26,51 +24,80 @@ env:
   RCLONE_CONFIG_GDRIVE_TOKEN: ${{ secrets.RCLONE_GDRIVE_TOKEN }}
   RCLONE_CONFIG_GDRIVE_ROOT_FOLDER_ID: ${{ secrets.GDRIVE_FOLDER_ID }}
 
-  # --- rclone remote "sb" (Supabase Storage qua S3) ---
-  RCLONE_CONFIG_SB_TYPE: s3
-  RCLONE_CONFIG_SB_PROVIDER: Other
-  RCLONE_CONFIG_SB_ACCESS_KEY_ID: ${{ secrets.SB_S3_ACCESS_KEY_ID }}
-  RCLONE_CONFIG_SB_SECRET_ACCESS_KEY: ${{ secrets.SB_S3_SECRET_ACCESS_KEY }}
-  RCLONE_CONFIG_SB_ENDPOINT: https://wjydrqpcyssqffvxewvw.storage.supabase.co/storage/v1/s3
-  RCLONE_CONFIG_SB_REGION: ap-southeast-2
-
+# Hai job độc lập: DB lỗi thì ảnh vẫn được sao lưu, và ngược lại.
 jobs:
-  backup:
+  database:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # Chuỗi kết nối trực tiếp, cổng 5432 (giống DIRECT_URL). Cổng 6543 không chạy được pg_dump.
+      BACKUP_DATABASE_URL: ${{ secrets.BACKUP_DATABASE_URL }}
     steps:
+      - name: Check secrets
+        run: |
+          missing=0
+          for name in BACKUP_DATABASE_URL RCLONE_CONFIG_GDRIVE_CLIENT_ID RCLONE_CONFIG_GDRIVE_CLIENT_SECRET RCLONE_CONFIG_GDRIVE_TOKEN RCLONE_CONFIG_GDRIVE_ROOT_FOLDER_ID; do
+            if [ -z "${!name}" ]; then echo "::error::Thiếu secret cho ${name} (xem README, mục Backups)"; missing=1; fi
+          done
+          exit "$missing"
+
       - name: Install rclone
         run: |
           curl -fsSL https://rclone.org/install.sh | sudo bash
           rclone version
 
       - name: Dump database
-        env:
-          BACKUP_DATABASE_URL: ${{ secrets.BACKUP_DATABASE_URL }}
         run: |
           set -euo pipefail
-          STAMP=$(date -u +%Y%m%d-%H%M%S)
-          FILE="db-${STAMP}.sql.gz"
-          echo "Dumping database -> ${FILE}"
+          FILE="db-$(date -u +%Y%m%d-%H%M%S).sql.gz"
+          # Bỏ phần ?schema=...&pgbouncer=... của Prisma vì pg_dump không hiểu.
+          export PGURL="${BACKUP_DATABASE_URL%%\?*}"
           # pg_dump chạy trong container postgres:17 để khớp version, không cần cài client trên runner
-          docker run --rm -i postgres:17-alpine \
-            pg_dump --no-owner --no-privileges "${BACKUP_DATABASE_URL}" \
+          docker run --rm -e PGURL postgres:17-alpine \
+            sh -c "pg_dump --no-owner --no-privileges --schema=${DB_SCHEMA} \"\$PGURL\"" \
             | gzip -9 > "${FILE}"
+          # Dump bị cắt giữa chừng hoặc rỗng thì dừng, không đẩy bản hỏng lên Drive.
+          gzip -dc "${FILE}" | tail -n 20 | grep -q 'PostgreSQL database dump complete'
+          [ "$(gzip -dc "${FILE}" | grep -c "^COPY ${DB_SCHEMA}\.\"Candidate\" ")" -eq 1 ]
           ls -lh "${FILE}"
           echo "DUMP_FILE=${FILE}" >> "$GITHUB_ENV"
 
       - name: Upload DB dump to Google Drive
-        run: |
-          set -euo pipefail
-          rclone copyto "${DUMP_FILE}" "gdrive:db/${DUMP_FILE}" --drive-chunk-size 32M -v
-
-      - name: Mirror Storage bucket to Google Drive
-        run: |
-          set -euo pipefail
-          # sync = giữ thư mục storage/ trên Drive khớp với bucket (thêm file mới, cập nhật file đổi)
-          rclone sync "sb:${SB_BUCKET}" "gdrive:storage" --fast-list --drive-chunk-size 32M -v
+        run: rclone copyto "${DUMP_FILE}" "gdrive:db/${DUMP_FILE}" --drive-chunk-size 32M -v
 
       - name: Prune old DB dumps
+        run: rclone delete "gdrive:db" --min-age "${RETENTION_DAYS}d" --include "db-*.sql.gz" -v
+
+  images:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      # --- rclone remote "r2" (Cloudflare R2). Token chỉ cần quyền Object Read trên bucket ---
+      R2_BUCKET: ${{ secrets.R2_BUCKET }}
+      R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+      RCLONE_CONFIG_R2_TYPE: s3
+      RCLONE_CONFIG_R2_PROVIDER: Cloudflare
+      RCLONE_CONFIG_R2_REGION: auto
+      RCLONE_CONFIG_R2_NO_CHECK_BUCKET: 'true'
+      RCLONE_CONFIG_R2_ACCESS_KEY_ID: ${{ secrets.R2_BACKUP_ACCESS_KEY_ID }}
+      RCLONE_CONFIG_R2_SECRET_ACCESS_KEY: ${{ secrets.R2_BACKUP_SECRET_ACCESS_KEY }}
+      RCLONE_CONFIG_R2_ENDPOINT: https://${{ secrets.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com
+    steps:
+      - name: Check secrets
         run: |
-          set -euo pipefail
-          # Xoá các bản dump DB cũ hơn RETENTION_DAYS ngày (ảnh trong storage/ giữ nguyên vì là mirror)
-          rclone delete "gdrive:db" --min-age "${RETENTION_DAYS}d" --include "db-*.sql.gz" -v || true
+          missing=0
+          for name in R2_BUCKET R2_ACCOUNT_ID RCLONE_CONFIG_R2_ACCESS_KEY_ID RCLONE_CONFIG_R2_SECRET_ACCESS_KEY RCLONE_CONFIG_GDRIVE_CLIENT_ID RCLONE_CONFIG_GDRIVE_CLIENT_SECRET RCLONE_CONFIG_GDRIVE_TOKEN RCLONE_CONFIG_GDRIVE_ROOT_FOLDER_ID; do
+            if [ -z "${!name}" ]; then echo "::error::Thiếu secret cho ${name} (xem README, mục Backups)"; missing=1; fi
+          done
+          exit "$missing"
+
+      - name: Install rclone
+        run: |
+          curl -fsSL https://rclone.org/install.sh | sudo bash
+          rclone version
+
+      - name: Copy new R2 images to Google Drive
+        run: |
+          # copy chứ không sync: ảnh lỡ bị xoá trên R2 vẫn còn trên Drive.
+          # Mỗi ảnh là một tên mới, không bao giờ bị ghi đè, nên ảnh đã có thì bỏ qua.
+          rclone copy "r2:${R2_BUCKET}/kesa" "gdrive:r2-images/kesa" --ignore-existing --fast-list --transfers 8 -v
