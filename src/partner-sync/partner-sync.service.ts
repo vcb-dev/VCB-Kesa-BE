@@ -4,6 +4,7 @@ import { Prisma, PartnerSync } from '@prisma/client';
 import { createHmac } from 'crypto';
 import { AuthUser } from '../common/types';
 import { PrismaService } from '../prisma/prisma.service';
+import { UploadsService } from '../uploads/uploads.service';
 import { PartnerApiClient, PartnerQuestion, PartnerQuestionSet, PartnerWorkerMatch, postExec } from './partner-api.client';
 import { EXTRA_FIELDS, ExtraField } from './partner-sync.fields';
 import { autoInterviewAnswers, buildPartnerPayload } from './partner-sync.mapper';
@@ -33,6 +34,8 @@ type QuestionStatus = 'new' | 'changed' | null;
 //   PARTNER_SYNC_SECRET       khoá chung để ký HMAC-SHA256, đối tác dùng để xác thực
 //   PARTNER_SYNC_ACCESS_CODE  mã truy cập kesa trên hệ thống đối tác (đại lý, không phải mã admin)
 //   PARTNER_SYNC_COMPANY_IDS  id hoặc slug công ty (môi giới/nhà máy) được phép đẩy, cách nhau bởi dấu phẩy
+//   PARTNER_SYNC_R2_PHOTOS    "true" = gửi ảnh lưu trên R2. Chỉ bật SAU KHI 長青 thêm domain R2 vào KESA_PHOTO_HOSTS:
+//                             chưa thêm mà bật thì họ từ chối cả hồ sơ. Tắt = đẩy hồ sơ không kèm ảnh R2.
 @Injectable()
 export class PartnerSyncService {
   private readonly logger = new Logger(PartnerSyncService.name);
@@ -40,10 +43,12 @@ export class PartnerSyncService {
   private readonly secret: string;
   private readonly accessCode: string;
   private readonly companyKeys: Set<string>;
+  private readonly sendR2Photos: boolean;
 
   constructor(
     private readonly prisma: PrismaService,
     private readonly api: PartnerApiClient,
+    private readonly uploads: UploadsService,
     config: ConfigService,
   ) {
     this.url = config.get<string>('PARTNER_SYNC_URL')?.trim() ?? '';
@@ -55,6 +60,7 @@ export class PartnerSyncService {
         .map((s) => s.trim())
         .filter(Boolean),
     );
+    this.sendR2Photos = config.get<string>('PARTNER_SYNC_R2_PHOTOS')?.trim().toLowerCase() === 'true';
     if (this.url && !(this.secret && this.accessCode)) {
       this.logger.warn('PARTNER_SYNC_URL đã đặt nhưng thiếu PARTNER_SYNC_SECRET / PARTNER_SYNC_ACCESS_CODE → tắt đẩy hồ sơ');
     }
@@ -161,6 +167,8 @@ export class PartnerSyncService {
       },
       worker: {
         ...applyExtras(worker, extras),
+        headshotUrl: this.sendablePhoto(worker.headshotUrl),
+        fullbodyUrl: this.sendablePhoto(worker.fullbodyUrl),
         ...(workerId ? { workerId } : {}),
         // Key theo questionId (長青 khuyên dùng): họ sửa câu chữ vẫn khớp; câu không có trong bộ câu hỏi bị bỏ qua.
         interview: finalAnswers,
@@ -172,7 +180,13 @@ export class PartnerSyncService {
       // Đẩy thủ công: phần nhập bổ sung có thể đổi mà hồ sơ không đổi → version theo thời điểm đẩy, không theo updatedAt.
       version: now,
       accessCode: this.accessCode,
-      ...sent,
+      application: sent.application,
+      // Link tạm chỉ nằm trong bản gửi đi; lịch sử (sent) giữ link gốc vì link tạm hết hạn sau vài phút.
+      worker: {
+        ...sent.worker,
+        headshotUrl: await this.downloadablePhoto(sent.worker.headshotUrl),
+        fullbodyUrl: await this.downloadablePhoto(sent.worker.fullbodyUrl),
+      },
     });
 
     const saved = {
@@ -223,6 +237,15 @@ export class PartnerSyncService {
       ]);
       throw new BadGatewayException(`Đẩy sang 長青 thất bại: ${errorMessage(err)}`);
     }
+  }
+
+  private sendablePhoto(url: string) {
+    return this.uploads.isStoredUrl(url) && !this.sendR2Photos ? '' : url;
+  }
+
+  // 長青 tải ảnh ngay trong lúc nhận hồ sơ, không đăng nhập kesa và không theo chuyển hướng → đưa link tạm thẳng tới R2.
+  private async downloadablePhoto(url: string) {
+    return this.uploads.isStoredUrl(url) ? this.uploads.createExternalUrl(url) : url;
   }
 
   // Đã gắn từ lần đẩy trước → dùng luôn. Chưa gắn → dò lại (mới nhất) và bắt người dùng chọn nếu có trùng.

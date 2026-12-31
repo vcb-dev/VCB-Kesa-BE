@@ -2,6 +2,8 @@
 // Chạy:  PARTNER_SYNC_SECRET=<giống .env> node scripts/mock-partner-receiver.mjs
 // Rồi đặt PARTNER_SYNC_URL=http://localhost:4100 trong .env của BE và khởi động lại BE.
 // Không ghi gì vào sheet thật: chỉ kiểm chữ ký, in tóm tắt payload, trả workerId giả.
+// Ảnh được tải thử theo đúng quy tắc của 長青: domain trong whitelist, không theo chuyển hướng, image/*, tối đa 10MB;
+// ảnh lỗi thì từ chối cả hồ sơ. Whitelist lấy từ KESA_PHOTO_HOSTS (cách nhau bởi dấu phẩy), mặc định chỉ res.cloudinary.com.
 // API tra cứu (list_projects, list_questions, export_workers) trả 1 dự án, 4 câu hỏi giả và các worker giả đã đẩy.
 import { createHmac } from 'node:crypto';
 import { createServer } from 'node:http';
@@ -13,13 +15,28 @@ if (!secret) {
   process.exit(1);
 }
 
+const photoHosts = (process.env.KESA_PHOTO_HOSTS || 'res.cloudinary.com').split(',').map((h) => h.trim());
+
+async function checkPhoto(label, url) {
+  if (!url) return `${label}=—`;
+  const { protocol, hostname } = new URL(url);
+  if (protocol !== 'https:' || !photoHosts.includes(hostname)) throw new Error(`${label}: domain ${hostname} không có trong whitelist`);
+  const res = await fetch(url, { redirect: 'manual' });
+  const type = res.headers.get('content-type') ?? '';
+  if (res.status !== 200) throw new Error(`${label}: HTTP ${res.status}`);
+  if (!type.startsWith('image/')) throw new Error(`${label}: không phải ảnh (${type})`);
+  const { byteLength } = await res.arrayBuffer();
+  if (byteLength > 10 * 1024 * 1024) throw new Error(`${label}: quá 10MB`);
+  return `${label}=${hostname} ${type} ${byteLength} byte`;
+}
+
 const workerIds = new Map(); // externalId → workerId giả (đẩy lại thì giữ nguyên)
 const workers = new Map(); // workerId → { workerId, englishName, birthDate, phone, projects } cho export_workers
 
 createServer((req, res) => {
   let body = '';
   req.on('data', (chunk) => (body += chunk));
-  req.on('end', () => {
+  req.on('end', async () => {
     const reply = (obj) => {
       res.setHeader('Content-Type', 'application/json');
       res.end(JSON.stringify(obj));
@@ -52,6 +69,7 @@ createServer((req, res) => {
 
       const msg = JSON.parse(payload);
       const { worker, application } = msg;
+      const photos = [await checkPhoto('headshot', worker.headshotUrl), await checkPhoto('fullbody', worker.fullbodyUrl)];
       const workerId =
         worker.workerId || workerIds.get(worker.externalId) || `VN-KESA-MOCK${workerIds.size + 1}`;
       workerIds.set(worker.externalId, workerId);
@@ -61,6 +79,7 @@ createServer((req, res) => {
       console.log('  workerId     :', workerId, worker.workerId ? '(gắn hồ sơ có sẵn)' : '');
       console.log('  dự án        :', application?.projectCode, '| giới thiệu:', application?.introducer || '—');
       console.log('  tên / ngày sinh:', worker.englishName, '/', worker.birthDate);
+      console.log('  ảnh          :', photos.join(', '));
       console.log('  bổ sung      :', ['birthPlace', 'diet', 'religion', 'englishLevel', 'passportNo', 'passportExp'].map((k) => `${k}=${worker[k] ?? ''}`).join(', '));
       console.log('  phỏng vấn    :', Object.keys(worker.interview ?? {}).length, 'câu có trả lời');
       console.log('  kinh nghiệm  :', (worker.experience ?? []).length, 'dòng |', 'có *Zh:', Object.keys(worker).filter((k) => k.endsWith('Zh') && worker[k]).join(', ') || '—');

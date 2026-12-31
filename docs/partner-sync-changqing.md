@@ -124,7 +124,7 @@ Content-Type: application/json
 | `experience` | 工作經歷 | 陣列，格式同 `experienceJson`，見下方範例。長青 已有的筆數較多時保留 長青 的 |
 | `education` | 學歷 | 陣列，格式同 `educationJson`：`[{"degree":"高中","start":"","end":"","major":"","majorZh":"","status":"畢"}]`；KESA 無起迄年。長青 已有的筆數較多時保留 長青 的 |
 | `docStatus` | 護照 / 良民證 / 體檢狀態 | 格式同 `docStatusJson`：`{"passport":"辦理中","police":"無","medical":"有"}`；不確定的項目不帶 key |
-| `headshotUrl` | 大頭照 | 圖片公開網址（Cloudinary），非 base64。限 `https://res.cloudinary.com`（其他網域需先通知 長青 加入白名單）、`image/*`、單張 10MB 以內、不跟隨轉址。網址與上次推送相同時不會重新下載。下載失敗整筆推送失敗 |
+| `headshotUrl` | 大頭照 | 圖片網址，非 base64，可直接下載（不需登入、不轉址）。來源有兩種：舊照片在 `https://res.cloudinary.com`；新照片在 Cloudflare R2 `https://kesa.<R2 帳戶 ID>.r2.cloudflarestorage.com`，為 **15 分鐘內有效的簽名網址**，請在收到推送時立即下載，並保留完整的查詢參數。網域需在 長青 白名單內、`image/*`、單張 10MB 以內、不跟隨轉址。網址與上次推送相同時不會重新下載；R2 簽名網址每次推送都不同，因此每次都會重新下載。下載失敗整筆推送失敗 |
 | `fullbodyUrl` | 全身照 | 同上 |
 | `interview` | 面談 | 物件，key 為 `list_questions` 回傳的 `questionId`（建議，題目文字修改後仍有效）或中文題目 `labelZh`，值為越南文回答字串，或 `{ "original", "zh" }`（附中文，見下方「中文翻譯」）；是非題為 `是` / `否`。無回答的題目不帶 key。`是否抽水菸`、`是否有無塵衣經驗`、`之前工作是否辛苦`、`親戚朋友在台灣做什麼` 由使用者補填 |
 
@@ -207,7 +207,7 @@ Web App 存取權為「任何人」，安全性由簽章驗證確保。單次執
 
 ## 6. 上線步驟
 
-1. KESA 以安全管道將共用密鑰交給 長青；長青 設定指令碼屬性 `KESA_SYNC_SECRET`（照片網域若不只 `res.cloudinary.com`，另設 `KESA_PHOTO_HOSTS`，逗號分隔）。
+1. KESA 以安全管道將共用密鑰交給 長青；長青 設定指令碼屬性 `KESA_SYNC_SECRET`，並設定 `KESA_PHOTO_HOSTS` 為 `res.cloudinary.com,kesa.<R2 帳戶 ID>.r2.cloudflarestorage.com`（逗號分隔；實際網域由 KESA 提供）。KESA 收到 長青 確認後才會開始傳送 R2 照片。
 2. 長青 以**同一個部署**「管理部署作業 → 編輯 → 新版本」發布，`/exec` 網址不變。`KesaSync` 工作表會在第一次推送時自動建立。
 3. KESA 推送一筆測試履歷到啟用中的專案，雙方確認資料正確。建議測試：新增、重複推送、修改後再推、綁定既有勞工、帶錯誤的 `workerId`、停用專案、錯誤簽章、照片網址失效。
 4. 只推送使用者手動推送的履歷；除非使用者選擇「更新既有勞工」（帶 `worker.workerId`），長青 既有的 KESA 勞工資料不受影響。

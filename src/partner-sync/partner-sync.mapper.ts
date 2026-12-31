@@ -44,8 +44,9 @@ const COUNTRIES: Array<[RegExp, string]> = [
 const FATHER = new Set(['Bố', 'Cha', '父親']);
 const MOTHER = new Set(['Mẹ', '母親']);
 
-// 長青 chỉ tải ảnh từ Cloudinary (link khác cần họ thêm vào whitelist); tải lỗi thì cả lần đẩy lỗi → bỏ link khác.
-const PHOTO_URL = /^https:\/\/res\.cloudinary\.com\//;
+// Ảnh gửi được sang 長青: Cloudinary (ảnh cũ) và R2 (/api/images/..., PartnerSyncService đổi thành link tạm lúc đẩy).
+// Domain khác không có trong whitelist của họ; tải lỗi thì cả lần đẩy lỗi → bỏ link khác.
+const PHOTO_URL = /^(https:\/\/res\.cloudinary\.com\/|\/api\/images\/)/;
 
 // worker: đã quy đổi sang tên trường + giá trị của form hồ sơ 長青 (englishName, gender=男/女, marital=未婚…).
 // Không gửi dữ liệu gốc của kesa: 長青 không đọc cũng không lưu.
@@ -107,7 +108,7 @@ export function buildPartnerPayload(c: SyncCandidate) {
     experience: [...experienceRows(c.domesticExperience, 'VN'), ...experienceRows(c.overseasExperience, null)].sort(byStartYear),
     education: education(c.education, text(form.eduMajor)),
     docStatus: docStatus(c),
-    headshotUrl: PHOTO_URL.test(c.avatarUrl ?? '') ? c.avatarUrl : '',
+    headshotUrl: c.avatarUrl && PHOTO_URL.test(c.avatarUrl) ? c.avatarUrl : '',
     fullbodyUrl: texts(form.fullBodyImages).find((u) => PHOTO_URL.test(u)) ?? '',
   };
 

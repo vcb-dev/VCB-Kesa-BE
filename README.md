@@ -44,6 +44,7 @@ R2_BUCKET=
 ```
 
 - Images are saved in the database as `/api/images/...` and are only served to signed-in users.
+- Pushing a profile to 長青 sends R2 photos as links that expire after 15 minutes. Set `PARTNER_SYNC_R2_PHOTOS=true` only after 長青 has added `<R2_BUCKET>.<R2_ACCOUNT_ID>.r2.cloudflarestorage.com` to `KESA_PHOTO_HOSTS` on their side; until then they reject the whole profile. While it is off, profiles are pushed without their R2 photos.
 - Older images are still served from Cloudinary, so keep that account until they are migrated. The server no longer needs the `CLOUDINARY_*` variables.
 
 ## Build
