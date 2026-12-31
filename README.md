@@ -19,6 +19,22 @@ NEXT_PUBLIC_API_URL=http://localhost:4000
 
 All browser requests that need auth must include credentials.
 
+## Image storage (Cloudflare R2)
+
+```env
+R2_ENDPOINT=https://<account-id>.r2.cloudflarestorage.com
+R2_ACCESS_KEY_ID=
+R2_SECRET_ACCESS_KEY=
+R2_BUCKET=
+# Public address of the bucket (custom domain or https://pub-<id>.r2.dev), not R2_ENDPOINT
+R2_PUBLIC_URL=
+```
+
+- If any of these is missing, new images are stored on Cloudinary instead.
+- Keep the `CLOUDINARY_*` variables: older images still live there.
+- `R2_PUBLIC_URL` is saved in the database as part of each image URL, so check that it opens in a browser before deploying.
+- The bucket needs a CORS rule allowing `GET` from the frontend origin, otherwise Word exports miss images.
+
 ## Build
 
 ```bash
