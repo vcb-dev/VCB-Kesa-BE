@@ -1,3 +1,4 @@
+import { pipeline } from 'node:stream/promises';
 import {
   Body,
   Controller,
@@ -280,19 +281,35 @@ export class CompatibilityController {
     return (await this.ai.getDeepSeekBalance()).data;
   }
 
-  // Trình duyệt xin link tạm ở đây rồi PUT ảnh thẳng lên R2.
-  @Post('upload-image/presign')
-  @UseGuards(AuthGuard)
-  async presignImage(@Body() body: Record<string, unknown>) {
-    return this.uploads.createUploadUrl(body);
-  }
-
-  // Tải ảnh qua server: chỉ còn cho bản frontend cũ, bỏ được sau khi frontend mới đã deploy.
   @Post('upload-image')
   @UseGuards(AuthGuard)
   @UseInterceptors(FileInterceptor('file'))
   async uploadImage(@UploadedFile() file: UploadedFileType, @Body() body: Record<string, string>) {
     return this.uploads.uploadImage(file, body);
+  }
+
+  // Xem ảnh trong bucket riêng tư. Ảnh ứng viên là dữ liệu cá nhân nên phải đăng nhập; thẻ <img> tự gửi cookie
+  // vì web và API chung tên miền.
+  @Get('images/:type/:candidateId/:file')
+  @UseGuards(AuthGuard)
+  async viewImage(
+    @Param('type') type: string,
+    @Param('candidateId') candidateId: string,
+    @Param('file') file: string,
+    @Res() response: Response,
+  ) {
+    const image = await this.uploads.openImage(`${type}/${candidateId}/${file}`);
+    response.setHeader('Content-Type', 'image/jpeg');
+    if (image.contentLength) response.setHeader('Content-Length', image.contentLength);
+    response.setHeader('X-Content-Type-Options', 'nosniff');
+    // Mỗi ảnh một tên riêng nên trình duyệt giữ mãi được; private để CDN không giữ bản dùng chung.
+    response.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
+    try {
+      await pipeline(image.body, response);
+    } catch {
+      // Người xem đóng trang giữa chừng hoặc R2 ngắt: header đã gửi, chỉ còn cách cắt kết nối.
+      response.destroy();
+    }
   }
 
   @Post('delete-image')
